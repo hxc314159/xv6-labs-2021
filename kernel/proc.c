@@ -119,6 +119,7 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+ 
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -126,6 +127,8 @@ found:
     release(&p->lock);
     return 0;
   }
+
+  p->trace_mask = 0;
 
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
@@ -288,6 +291,7 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->trace_mask = p->trace_mask;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -314,6 +318,8 @@ fork(void)
   acquire(&np->lock);
   np->state = RUNNABLE;
   release(&np->lock);
+
+
 
   return pid;
 }
@@ -654,3 +660,21 @@ procdump(void)
     printf("\n");
   }
 }
+
+
+uint64
+nproc_amount(void) {
+	struct proc *p;
+	uint64 amount = 0;
+
+	for(p = proc ; p < &proc[NPROC] ; p++) {
+		acquire(&p->lock);
+		if(p->state != UNUSED) {
+			amount++;
+		}
+		release(&p->lock);
+	}
+	
+	return  amount;
+}
+
