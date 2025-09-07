@@ -76,12 +76,49 @@ sys_sleep(void)
 }
 
 
+
 #ifdef LAB_PGTBL
+#define MAXPAG 32
 int
 sys_pgaccess(void)
 {
-  // lab pgtbl: your code here.
-  return 0;
+    uint64 va;              //the starting virtual address of the first user page to check
+    int n;                  //the number of pages to check
+    uint64 bitmask_addr;    //a user address to a buffer to store the results into a bitmask
+
+    if(argaddr(0, &va) < 0)
+        return -1;
+    if(argint(1, &n) < 0)
+        return -1;
+    if(argaddr(2, &bitmask_addr) < 0)
+        return -1;
+
+    if(n > MAXPAG){         //MAXPAG常量定义在riscv.h中，用于限制最多可查询的页面数量，这里由于bitmask变量为32位的usigned int类型，故MAXPAG设为32 
+        printf("error : too much pages to check\n");
+        return -1;
+    }
+
+    struct proc *p = myproc();
+    pagetable_t pagetable = p->pagetable;
+
+
+    unsigned int bitmask = 0;
+    pte_t *pte;
+    for(int i = 0; i < n; i++){
+        pte = walk(pagetable, va, 0);
+
+        if(*pte & PTE_A && i != 0){
+	    *pte &= ~PTE_A;
+            bitmask = (bitmask | (1 << i));
+        }
+        va += PGSIZE;
+
+    }
+
+    if(copyout(pagetable, bitmask_addr, (char *)&bitmask, sizeof(bitmask)) < 0)
+        return -1;
+
+    return 0;
 }
 #endif
 
