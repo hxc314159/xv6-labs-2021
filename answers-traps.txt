@@ -1,0 +1,7 @@
+a0, a1, a2, a3, a4, a5, a6, a7
+li ai, 12
+0x628
+0x38
+He110 World You would not need to change the value 57616. Endianness affects how an integer's bytes are ordered in memory, but it doesn't change the integer's actual value. The %x specifier formats the numerical value, regardless of how it's stored.
+
+the output printed after 'y=' will be a garbage or unpredictable value.`
