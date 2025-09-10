@@ -23,6 +23,39 @@ struct {
   struct run *freelist;
 } kmem;
 
+
+
+// Add a global array for reference counts
+uint ref_counts;
+
+// Helper function to get the reference count of a physical page
+uint
+get_ref(uint64 pa)
+{
+  return ref_counts;
+}
+
+// Helper function to increment the reference count of a physical page
+void
+inc_ref(uint64 pa)
+{
+  acquire(&kmem.lock);
+  ref_counts++;
+  release(&kmem.lock);
+}
+
+// Helper function to decrement the reference count of a physical page
+// This will be used by kfree.
+void
+dec_ref(uint64 pa)
+{
+  acquire(&kmem.lock);
+  ref_counts--;
+  release(&kmem.lock);
+}
+
+
+
 void
 kinit()
 {
