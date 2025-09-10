@@ -67,7 +67,52 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  }
+  else if (r_scause() == 15) { // Store/AMO page fault
+    // This is a write page fault, potentially a COW fault.
+    uint64 va = r_stval(); // Get the faulting virtual address.
+    pte_t *pte;
+    char *mem;
+
+    // Check if the address is valid user space address.
+    if (va >= p->sz) {
+        p->killed = 1;
+    } else {
+        pte = walk(p->pagetable, va, 0);
+
+        // Check if the PTE is valid and is a COW page.
+        if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 || (*pte & PTE_COW) == 0) {
+            p->killed = 1; // Not a valid COW page, kill the process.
+        } else {
+            uint64 pa = PTE2PA(*pte);
+            uint ref = get_ref(pa);
+
+            if (ref > 1) {
+                // True "copy" case: more than one process shares this page.
+                mem = kalloc();
+                if (mem == 0) {
+                    p->killed = 1; // Out of memory.
+                } else {
+                    // Copy the content of the old page to the new one.
+                    memmove(mem, (void*)pa, PGSIZE);
+                    // Unmap the old page and map the new one.
+                    uvmunmap(p->pagetable, PGROUNDDOWN(va), 1, 1); // The '1' signifies to free the PA.
+                    if (mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, (uint64)mem, PTE_V | PTE_U | PTE_W)!= 0) {
+                        kfree(mem);
+                        p->killed = 1;
+                    }
+                    // Note: uvmunmap calls kfree, which decrements the old page's ref count.
+                    // kalloc sets the new page's ref count to 1.
+                }
+            } else {
+                // Last reference optimization: this is the only process using the page.
+                // No need to copy. Just make it writable.
+                *pte |= PTE_W;   // Grant write permission.
+                *pte &= ~PTE_COW; // Clear the COW flag.
+            }
+        }
+    } 
+    else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;
