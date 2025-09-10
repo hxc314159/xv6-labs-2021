@@ -116,8 +116,10 @@ kalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if(r)
+  if(r) {
     kmem.freelist = r->next;
+    ref_counts = 1;
+  }
   release(&kmem.lock);
 
   if(r)

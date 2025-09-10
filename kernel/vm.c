@@ -310,8 +310,23 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       panic("uvmcopy: pte should exist");
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
+
+    // If the page is writable, we need to apply COW logic.
+    if (flags & PTE_W) {
+        // Clear the writable bit in parent's PTE.
+        *pte &= ~PTE_W;
+        // Set the COW flag in parent's PTE.
+        *pte |= PTE_COW;
+        // The child's PTE will also be read-only and marked as COW.
+        flags &= ~PTE_W;
+        flags |= PTE_COW;
+    }
+
+    inc_ref(pa);	
+
     if((mem = kalloc()) == 0)
       goto err;
     memmove(mem, (char*)pa, PGSIZE);
