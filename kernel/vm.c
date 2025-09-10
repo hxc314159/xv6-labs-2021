@@ -355,6 +355,8 @@ uvmclear(pagetable_t pagetable, uint64 va)
   *pte &= ~PTE_U;
 }
 
+// kernel/vm.c
+
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
 // Return 0 on success, -1 on error.
@@ -362,12 +364,37 @@ int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
   uint64 n, va0, pa0;
+  pte_t *pte;
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+    
+    // Manually check for COW pages before writing.
+    pte = walk(pagetable, va0, 0);
+    if (pte!= 0 && (*pte & PTE_V) && (*pte & PTE_COW)) {
+        // This is a COW page, we must handle it manually.
+        uint64 pa = PTE2PA(*pte);
+        uint ref = get_ref(pa);
+
+        if (ref > 1) {
+            char *mem = kalloc();
+            if (mem == 0) return -1;
+            memmove(mem, (void*)pa, PGSIZE);
+            uvmunmap(pagetable, va0, 1, 1);
+            if (mappages(pagetable, va0, PGSIZE, (uint64)mem, PTE_V | PTE_U | PTE_W)!= 0) {
+                kfree(mem);
+                return -1;
+            }
+        } else {
+            *pte |= PTE_W;
+            *pte &= ~PTE_COW;
+        }
+    }
+
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
+    
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
