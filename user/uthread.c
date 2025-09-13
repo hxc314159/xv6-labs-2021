@@ -58,10 +58,15 @@ thread_schedule(void)
     next_thread->state = RUNNING;
     t = current_thread;
     current_thread = next_thread;
+    old_thread = t;
+    if(old_thread->state == RUNNING) {
+	    old_thread->state = RUNNABLE;
+    }
     /* YOUR CODE HERE
      * Invoke thread_switch to switch from t to next_thread:
      * thread_switch(??, ??);
      */
+     thread_switch(old_thread, current_thread);
   } else
     next_thread = 0;
 }
