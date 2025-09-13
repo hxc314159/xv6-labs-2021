@@ -1,6 +1,7 @@
 #include "kernel/types.h"
 #include "kernel/stat.h"
 #include "user/user.h"
+#include "user/uthread.h"
 
 /* Possible states of a thread: */
 #define FREE        0x0
@@ -10,10 +11,13 @@
 #define STACK_SIZE  8192
 #define MAX_THREAD  4
 
+struct context;
+
 
 struct thread {
   char       stack[STACK_SIZE]; /* the thread's stack */
   int        state;             /* FREE, RUNNING, RUNNABLE */
+  struct context context;
 };
 struct thread all_thread[MAX_THREAD];
 struct thread *current_thread;
@@ -34,7 +38,7 @@ thread_init(void)
 void 
 thread_schedule(void)
 {
-  struct thread *t, *next_thread;
+  struct thread *t, *next_thread, *old_thread;
 
   /* Find another runnable thread. */
   next_thread = 0;
@@ -59,14 +63,12 @@ thread_schedule(void)
     t = current_thread;
     current_thread = next_thread;
     old_thread = t;
-    if(old_thread->state == RUNNING) {
-	    old_thread->state = RUNNABLE;
-    }
+   
     /* YOUR CODE HERE
      * Invoke thread_switch to switch from t to next_thread:
      * thread_switch(??, ??);
      */
-     thread_switch(old_thread, current_thread);
+     thread_switch((uint64)&old_thread->context, (uint64)&current_thread->context);
   } else
     next_thread = 0;
 }
@@ -81,6 +83,8 @@ thread_create(void (*func)())
   }
   t->state = RUNNABLE;
   // YOUR CODE HERE
+  t->context.ra = (uint64)func;
+  t->context.sp = (uint64)&t->stack[STACK_SIZE];
 }
 
 void 
