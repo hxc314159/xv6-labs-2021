@@ -38,7 +38,7 @@ thread_init(void)
 void 
 thread_schedule(void)
 {
-  struct thread *t, *next_thread, *old_thread;
+  struct thread *t, *next_thread;
 
   /* Find another runnable thread. */
   next_thread = 0;
@@ -62,13 +62,13 @@ thread_schedule(void)
     next_thread->state = RUNNING;
     t = current_thread;
     current_thread = next_thread;
-    old_thread = t;
+
    
     /* YOUR CODE HERE
      * Invoke thread_switch to switch from t to next_thread:
      * thread_switch(??, ??);
      */
-     thread_switch((uint64)&old_thread->context, (uint64)&current_thread->context);
+     thread_switch((uint64)&t->context , (uint64)&current_thread->context);
   } else
     next_thread = 0;
 }
