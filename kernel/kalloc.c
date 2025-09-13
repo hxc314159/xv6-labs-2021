@@ -70,7 +70,7 @@ freerange(void *pa_start, void *pa_end)
   p = (char*)PGROUNDUP((uint64)pa_start);
   for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE) {
 	  ref_counts = 1;
-	  kfree(p)
+	  kfree(p);
   }
    
 }

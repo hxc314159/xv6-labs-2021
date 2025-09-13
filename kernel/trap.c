@@ -29,16 +29,12 @@ trapinithart(void)
   w_stvec((uint64)kernelvec);
 }
 
-//
-// handle an interrupt, exception, or system call from user space.
-// called from trampoline.S
-//
 void
 usertrap(void)
 {
   int which_dev = 0;
 
-  if((r_sstatus() & SSTATUS_SPP) != 0)
+  if((r_sstatus() & SSTATUS_SPP)!= 0)
     panic("usertrap: not from user mode");
 
   // send interrupts and exceptions to kerneltrap(),
@@ -46,13 +42,12 @@ usertrap(void)
   w_stvec((uint64)kernelvec);
 
   struct proc *p = myproc();
-  
+
   // save user program counter.
   p->trapframe->epc = r_sepc();
-  
+
   if(r_scause() == 8){
     // system call
-
     if(p->killed)
       exit(-1);
 
@@ -65,54 +60,53 @@ usertrap(void)
     intr_on();
 
     syscall();
-  } else if((which_dev = devintr()) != 0){
+  } else if((which_dev = devintr())!= 0){
     // ok
   }
+  // --- 正确的页错误处理逻辑 ---
   else if (r_scause() == 15) { // Store/AMO page fault
-    // This is a write page fault, potentially a COW fault.
-    uint64 va = r_stval(); // Get the faulting virtual address.
+    uint64 va = r_stval();
     pte_t *pte;
     char *mem;
+    uint64 pa;
+    uint ref;
 
-    // Check if the address is valid user space address.
     if (va >= p->sz) {
-        p->killed = 1;
+      p->killed = 1;
     } else {
-        pte = walk(p->pagetable, va, 0);
+      pte = walk(p->pagetable, va, 0);
 
-        // Check if the PTE is valid and is a COW page.
-        if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 || (*pte & PTE_COW) == 0) {
-            p->killed = 1; // Not a valid COW page, kill the process.
-        } else {
-            uint64 pa = PTE2PA(*pte);
-            uint ref = get_ref(pa);
+      if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 || (*pte & PTE_COW) == 0) {
+        p->killed = 1; // 不是一个有效的COW页面，终止进程
+      } else {
+        pa = PTE2PA(*pte);
 
-            if (ref > 1) {
-                // True "copy" case: more than one process shares this page.
-                mem = kalloc();
-                if (mem == 0) {
-                    p->killed = 1; // Out of memory.
-                } else {
-                    // Copy the content of the old page to the new one.
-                    memmove(mem, (void*)pa, PGSIZE);
-                    // Unmap the old page and map the new one.
-                    uvmunmap(p->pagetable, PGROUNDDOWN(va), 1, 1); // The '1' signifies to free the PA.
-                    if (mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, (uint64)mem, PTE_V | PTE_U | PTE_W)!= 0) {
-                        kfree(mem);
-                        p->killed = 1;
-                    }
-                    // Note: uvmunmap calls kfree, which decrements the old page's ref count.
-                    // kalloc sets the new page's ref count to 1.
-                }
-            } else {
-                // Last reference optimization: this is the only process using the page.
-                // No need to copy. Just make it writable.
-                *pte |= PTE_W;   // Grant write permission.
-                *pte &= ~PTE_COW; // Clear the COW flag.
+        // 注意：为了避免竞态条件，get_ref() 内部实现也应该获取锁
+        ref = get_ref(pa);
+
+        if (ref > 1) {
+          // 引用计数 > 1，执行“写时复制”
+          mem = kalloc();
+          if (mem == 0) {
+            p->killed = 1; // 内存不足
+          } else {
+            memmove(mem, (void*)pa, PGSIZE);
+            uvmunmap(p->pagetable, PGROUNDDOWN(va), 1, 1);
+            if (mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, (uint64)mem, PTE_V | PTE_U | PTE_W)!= 0) {
+              kfree(mem);
+              p->killed = 1;
             }
+          }
+        } else {
+          // 最后一个引用的优化：直接将页面设为可写
+          *pte |= PTE_W;
+          *pte &= ~PTE_COW;
         }
-    } 
-    else {
+      }
+    }
+  }
+  // --- 正确的 "unexpected scause" 处理逻辑 ---
+  else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;
@@ -127,6 +121,8 @@ usertrap(void)
 
   usertrapret();
 }
+
+ 
 
 //
 // return to user space
