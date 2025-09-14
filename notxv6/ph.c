@@ -97,9 +97,10 @@ get_thread(void *xa)
 {
   int n = (int) (long) xa; // thread number
   int missing = 0;
+  int b = NKEYS/nthread;
 
-  for (int i = 0; i < NKEYS; i++) {
-    struct entry *e = get(keys[i]);
+  for (int i = 0; i < b; i++) {
+    struct entry *e = get(keys[b*n + i]);
     if (e == 0) missing++;
   }
   printf("%d: %d keys missing\n", n, missing);
