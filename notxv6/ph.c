@@ -17,7 +17,7 @@ struct entry *table[NBUCKET];
 int keys[NKEYS];
 int nthread = 1;
 
-pthread_mutex_t locks[NBUCKET];
+pthread_rwlock_t locks[NBUCKET];
 
 double
 now()
@@ -42,7 +42,7 @@ void put(int key, int value)
 {
   int i = key % NBUCKET;
 
-  pthread_mutex_lock(&locks[i]);
+  pthread_rwlock_wrlock(&locks[i]);
 
   // is the key already present?
   struct entry *e = 0;
@@ -58,7 +58,7 @@ void put(int key, int value)
     insert(key, value, &table[i], table[i]);
   }
 
-  pthread_mutex_unlock(&locks[i]);
+  pthread_rwlock_unlock(&locks[i]);
 
 }
 
@@ -67,14 +67,14 @@ get(int key)
 {
   int i = key % NBUCKET;
 
-  pthread_mutex_lock(&locks[i]);
+  pthread_rwlock_rdlock(&locks[i]);
 
   struct entry *e = 0;
   for (e = table[i]; e != 0; e = e->next) {
     if (e->key == key) break;
   }
 
-  pthread_mutex_unlock(&locks[i]);
+  pthread_rwlock_unlock(&locks[i]);
 
   return e;
 }
@@ -115,7 +115,7 @@ main(int argc, char *argv[])
   double t1, t0;
 
   for(int i = 0 ; i <NBUCKET ; i++) {
-	  pthread_mutex_init(&locks[i], NULL);
+	  pthread_rwlock_init(&locks[i], NULL);
   }
 
 
