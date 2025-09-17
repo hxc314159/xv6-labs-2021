@@ -8,5 +8,9 @@ struct buf {
   struct buf *prev; // LRU cache list
   struct buf *next;
   uchar data[BSIZE];
+  int dirty;
+
+  struct buf *prev_slut;
+  struct buf *next_slut;
 };
 

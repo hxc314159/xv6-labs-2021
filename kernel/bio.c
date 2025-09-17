@@ -1,19 +1,3 @@
-// Buffer cache.
-//
-// The buffer cache is a linked list of buf structures holding
-// cached copies of disk block contents.  Caching disk blocks
-// in memory reduces the number of disk reads and also provides
-// a synchronization point for disk blocks used by multiple processes.
-//
-// Interface:
-// * To get a buffer for a particular disk block, call bread.
-// * After changing buffer data, call bwrite to write it to disk.
-// * When done with the buffer, call brelse.
-// * Do not use the buffer after calling brelse.
-// * Only one process at a time can use a buffer,
-//     so do not keep them longer than necessary.
-
-
 #include "types.h"
 #include "param.h"
 #include "spinlock.h"
@@ -23,77 +7,110 @@
 #include "fs.h"
 #include "buf.h"
 
+#define NBUCKETS 13
+
 struct {
-  struct spinlock lock;
+  struct spinlock lock; // 全局锁，仅用于保护下面的lru链表
   struct buf buf[NBUF];
 
-  // Linked list of all buffers, through prev/next.
-  // Sorted by how recently the buffer was used.
-  // head.next is most recent, head.prev is least.
-  struct buf head;
+  // LRU cache list.
+  // list.next is most recently used, list.prev is least recently used.
+  struct buf list;
+
+  // Hash table
+  struct spinlock bucket_locks[NBUCKETS];
+  struct buf buckets[NBUCKETS];
 } bcache;
 
 void
 binit(void)
 {
   struct buf *b;
-
+  
   initlock(&bcache.lock, "bcache");
 
-  // Create linked list of buffers
-  bcache.head.prev = &bcache.head;
-  bcache.head.next = &bcache.head;
+  // 初始化LRU链表的头节点
+  bcache.list.prev = &bcache.list;
+  bcache.list.next = &bcache.list;
   for(b = bcache.buf; b < bcache.buf+NBUF; b++){
-    b->next = bcache.head.next;
-    b->prev = &bcache.head;
+    // 将所有buf链接到全局LRU链表中
+    b->next = bcache.list.next;
+    b->prev = &bcache.list;
+    bcache.list.next->prev = b;
+    bcache.list.next = b;
     initsleeplock(&b->lock, "buffer");
-    bcache.head.next->prev = b;
-    bcache.head.next = b;
+  }
+
+  // 初始化哈希桶和它们的锁
+  for (int i = 0; i < NBUCKETS; i++) {
+    initlock(&bcache.bucket_locks[i], "bcache.bucket");
+    bcache.buckets[i].next = &bcache.buckets[i];
+    bcache.buckets[i].prev = &bcache.buckets[i];
   }
 }
 
-// Look through buffer cache for block on device dev.
-// If not found, allocate a buffer.
-// In either case, return locked buffer.
 static struct buf*
 bget(uint dev, uint blockno)
 {
   struct buf *b;
+  int bucket_idx = blockno % NBUCKETS;
 
-  acquire(&bcache.lock);
-
-  // Is the block already cached?
-  for(b = bcache.head.next; b != &bcache.head; b = b->next){
+  // 1. 在哈希表中查找 (Cache Hit)
+  acquire(&bcache.bucket_locks[bucket_idx]);
+  for(b = bcache.buckets[bucket_idx].next; b != &bcache.buckets[bucket_idx]; b = b->next){
     if(b->dev == dev && b->blockno == blockno){
       b->refcnt++;
-      release(&bcache.lock);
+      release(&bcache.bucket_locks[bucket_idx]);
       acquiresleep(&b->lock);
       return b;
     }
   }
+  release(&bcache.bucket_locks[bucket_idx]);
 
-  // Not cached.
-  // Recycle the least recently used (LRU) unused buffer.
-  for(b = bcache.head.prev; b != &bcache.head; b = b->prev){
+  // 2. 缓存未命中，需要从LRU链表中回收一个
+  // 这是避免死锁的关键：先释放桶锁，再去获取全局LRU锁
+  acquire(&bcache.lock);
+  for(b = bcache.list.prev; b != &bcache.list; b = b->prev){
     if(b->refcnt == 0) {
+      // 找到了一个可回收的buf: b
+      // 从旧的哈希桶中移除b
+      int old_bucket_idx = b->blockno % NBUCKETS;
+      acquire(&bcache.bucket_locks[old_bucket_idx]);
+      b->prev->next = b->next;
+      b->next->prev = b->prev;
+      release(&bcache.bucket_locks[old_bucket_idx]);
+
+      // 初始化b的元数据
       b->dev = dev;
       b->blockno = blockno;
       b->valid = 0;
       b->refcnt = 1;
+      
+      // 释放LRU锁，因为我们已经找到了victim
       release(&bcache.lock);
+      
+      // 将b加入新的哈希桶
+      acquire(&bcache.bucket_locks[bucket_idx]);
+      b->prev = &bcache.buckets[bucket_idx];
+      b->next = bcache.buckets[bucket_idx].next;
+      bcache.buckets[bucket_idx].next->prev = b;
+      bcache.buckets[bucket_idx].next = b;
+      release(&bcache.bucket_locks[bucket_idx]);
+      
       acquiresleep(&b->lock);
       return b;
     }
   }
+  release(&bcache.lock);
+  
   panic("bget: no buffers");
 }
 
-// Return a locked buf with the contents of the indicated block.
+
 struct buf*
 bread(uint dev, uint blockno)
 {
   struct buf *b;
-
   b = bget(dev, blockno);
   if(!b->valid) {
     virtio_disk_rw(b, 0);
@@ -102,17 +119,15 @@ bread(uint dev, uint blockno)
   return b;
 }
 
-// Write b's contents to disk.  Must be locked.
 void
 bwrite(struct buf *b)
 {
   if(!holdingsleep(&b->lock))
     panic("bwrite");
+  b->dirty = 1; // 标记为脏
   virtio_disk_rw(b, 1);
 }
 
-// Release a locked buffer.
-// Move to the head of the most-recently-used list.
 void
 brelse(struct buf *b)
 {
@@ -124,30 +139,32 @@ brelse(struct buf *b)
   acquire(&bcache.lock);
   b->refcnt--;
   if (b->refcnt == 0) {
-    // no one is waiting for it.
+    // 当一个buf不再被引用时，将它移动到LRU链表的头部 (最近使用的位置)
     b->next->prev = b->prev;
     b->prev->next = b->next;
-    b->next = bcache.head.next;
-    b->prev = &bcache.head;
-    bcache.head.next->prev = b;
-    bcache.head.next = b;
+    b->next = bcache.list.next;
+    b->prev = &bcache.list;
+    bcache.list.next->prev = b;
+    bcache.list.next = b;
   }
-  
   release(&bcache.lock);
 }
 
 void
 bpin(struct buf *b) {
-  acquire(&bcache.lock);
-  b->refcnt++;
-  release(&bcache.lock);
+  // 注意：修改refcnt需要锁，但这里为了简化，假设调用者已经保证了同步
+  // 一个更健壮的实现会获取LRU锁来保护refcnt
+	
+	int bucket_idx = b->blockno % NBUCKETS;
+	acquire(&bcache.bucket_locks[bucket_idx]);
+	b->refcnt++;
+	release(&bcache.bucket_locks[bucket_idx]);
 }
 
 void
 bunpin(struct buf *b) {
-  acquire(&bcache.lock);
-  b->refcnt--;
-  release(&bcache.lock);
+	int bucket_idx = b->blockno % NBUCKETS;
+	acquire(&bcache.bucket_locks[bucket_idx]);
+	b->refcnt--;
+	release(&bcache.bucket_locks[bucket_idx]);
 }
-
-
